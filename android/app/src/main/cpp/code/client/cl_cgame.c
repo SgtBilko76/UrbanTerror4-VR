@@ -923,6 +923,77 @@ static void CL_VRLogRig( const char *stage, refEntity_t *ents, int num, vec3_t e
 }
 
 static qboolean cl_vrRigLogNow;
+extern int vr_urtMagOut;	// vr_input.c: magazine ejected with the right grip, not yet replaced
+extern int urtMagHeld;	// vr_input.c: a new magazine is in the off hand
+
+// Visible magazines for the belt reload: the ejected one drops out of the gun and falls to the
+// floor, the new one sits in the left hand until it reaches the gun.
+static refEntity_t vrClipEnt;		// the gun's magazine as last drawn (world pose)
+static qboolean vrClipValid;
+static refEntity_t vrDropEnt;
+static vec3_t vrDropVel;
+static int vrDropTime, vrDropLast;
+static qboolean vrDropFalling;
+
+static void CL_VRMagazines( const vec3_t hand, vec3_t gunAxis[3], const vec3_t offOrg, vec3_t oAxis[3] ) {
+	static int prevMagOut;
+	int now = cls.realtime, k, j;
+	if ( !vrClipValid ) { prevMagOut = vr_urtMagOut; return; }
+	if ( vr_urtMagOut && !prevMagOut ) {
+		// just ejected: a copy of the magazine starts falling from where it sat in the gun
+		vrDropEnt = vrClipEnt;
+		VectorClear( vrDropVel );
+		VectorScale( vrClipEnt.axis[2], -60.0f, vrDropVel );	// pushed out of the well
+		vrDropTime = vrDropLast = now;
+		vrDropFalling = qtrue;
+	}
+	prevMagOut = vr_urtMagOut;
+	if ( vrDropTime && now - vrDropTime < 4000 ) {
+		if ( vrDropFalling ) {
+			float dt = ( now - vrDropLast ) * 0.001f;
+			vec3_t next, zero = { 0, 0, 0 };
+			trace_t tr;
+			if ( dt > 0.1f ) dt = 0.1f;
+			vrDropVel[2] -= 800.0f * dt;
+			VectorMA( vrDropEnt.origin, dt, vrDropVel, next );
+			CM_BoxTrace( &tr, vrDropEnt.origin, next, zero, zero, 0, CONTENTS_SOLID, qfalse );
+			VectorCopy( tr.endpos, vrDropEnt.origin );
+			if ( tr.fraction < 1.0f ) vrDropFalling = qfalse;	// on the floor: lies there
+		}
+		vrDropLast = now;
+		VectorCopy( vrDropEnt.origin, vrDropEnt.oldorigin );
+		VectorCopy( vrDropEnt.origin, vrDropEnt.lightingOrigin );
+		vrDropEnt.renderfx &= ~( RF_DEPTHHACK | RF_FIRST_PERSON );
+		re.AddRefEntityToScene( &vrDropEnt );
+	} else {
+		vrDropTime = 0;
+	}
+	if ( urtMagHeld && vr_urtMagOut ) {
+		// new magazine in the left hand: same orientation relative to the left controller as
+		// it has relative to the right one in the gun, its middle in the palm
+		refEntity_t m = vrClipEnt;
+		vec3_t mins, maxs, c, cl, ol;
+		re.ModelBounds( m.hModel, mins, maxs );
+		for ( k = 0; k < 3; k++ ) c[k] = 0.5f * ( mins[k] + maxs[k] );
+		for ( k = 0; k < 3; k++ ) {
+			vec3_t l;
+			for ( j = 0; j < 3; j++ ) l[j] = DotProduct( vrClipEnt.axis[k], gunAxis[j] );
+			VectorScale( oAxis[0], l[0], m.axis[k] );
+			VectorMA( m.axis[k], l[1], oAxis[1], m.axis[k] );
+			VectorMA( m.axis[k], l[2], oAxis[2], m.axis[k] );
+		}
+		// model centre offset in world, then put the centre at the hand
+		VectorClear( cl );
+		for ( k = 0; k < 3; k++ ) VectorMA( cl, c[k], m.axis[k], cl );
+		VectorSubtract( offOrg, cl, ol );
+		VectorCopy( ol, m.origin );
+		VectorCopy( ol, m.oldorigin );
+		VectorCopy( offOrg, m.lightingOrigin );
+		re.AddRefEntityToScene( &m );
+	}
+	(void)hand;
+}
+extern int vr_urtMagOut;	// vr_input.c: magazine ejected with the right grip, not yet replaced
 
 static void CL_VRApplyView( const legacyRefdef_t *in, refdef_t *rd ) {
 	vec3_t head, aim, hand, off, fwd, end, dir, grip, gAxis[3], hAxis[3], zero = { 0, 0, 0 };
@@ -1094,6 +1165,13 @@ static void CL_VRApplyView( const legacyRefdef_t *in, refdef_t *rd ) {
 		const refEntity_t *e = &vrFpEnts[i];
 		if ( e->reType == RT_MODEL && CL_VRIsHoldModel( e->hModel ) ) {
 			const char *n = vrModelNames[e->hModel];
+			static qhandle_t magHold;
+			if ( e->hModel != magHold ) {	// other weapon: it comes with its magazine in
+				if ( vr_urtMagOut ) Com_Printf( "VR belt: weapon change resets magOut\n" );
+				magHold = e->hModel;
+				vr_urtMagOut = 0;
+				vrClipValid = qfalse;	// the old weapon's magazine pose is stale
+			}
 			if ( strstr( n, "/beretta/" ) || strstr( n, "/deserteagle/" ) || strstr( n, "/glock/" ) ||
 					strstr( n, "/colt1911/" ) || strstr( n, "/44magnum/" ) ) {
 				float ps = Cvar_VariableValue( "vr_urtPistolScale" );
@@ -1274,10 +1352,15 @@ static void CL_VRApplyView( const legacyRefdef_t *in, refdef_t *rd ) {
 			}
 		}
 	}
+	int mirrorIdx[4], numMirror = 0, j;
+	vec3_t muzzleWorld;
+	qboolean muzzleThisFrame = qfalse;
 	for ( i = 0; i < vrNumFpEnts; i++ ) {
 		refEntity_t *e = &vrFpEnts[i];
 		vec3_t a0, a1, a2, o;
 		qboolean holdModel = e->reType == RT_MODEL && CL_VRIsHoldModel( e->hModel );
+		qboolean clipModel = e->reType == RT_MODEL && e->hModel > 0 && e->hModel < MAX_VR_MODEL_NAMES &&
+			strstr( vrModelNames[e->hModel], "_view_clip" ) != NULL;
 		if ( holdModel ) {
 			// UrT's arms ("*_hold"): right hand with the gun, left arm at the left controller
 			if ( !Cvar_VariableIntegerValue( "vr_urtArms" ) ) {
@@ -1306,6 +1389,12 @@ static void CL_VRApplyView( const legacyRefdef_t *in, refdef_t *rd ) {
 		VectorMA( hand, gunScale, o, e->oldorigin );
 		CL_VRTransformPoint( e->lightingOrigin, in->vieworg, gAxis, grip, hand, gunAxis, o );
 		VectorCopy( o, e->lightingOrigin );
+		if ( clipModel ) {
+			// remember the magazine's pose in the gun (for the ejected and the hand-held copy)
+			vrClipEnt = *e;
+			vrClipValid = qtrue;
+			if ( vr_urtMagOut ) continue;	// ejected: the gun has none until a new one comes from the belt
+		}
 		if ( holdModel ) {
 			orientation_t mt;
 			if ( re.LerpTag( &mt, e->hModel, e->oldframe, e->frame, 1.0f - e->backlerp, "tag_flash" ) ) {
@@ -1314,6 +1403,8 @@ static void CL_VRApplyView( const legacyRefdef_t *in, refdef_t *rd ) {
 				int k;
 				VectorCopy( e->origin, m );
 				for ( k = 0; k < 3; k++ ) VectorMA( m, mt.origin[k], e->axis[k], m );
+				VectorCopy( m, muzzleWorld );
+				muzzleThisFrame = qtrue;
 				VectorSubtract( m, hand, d );
 				for ( k = 0; k < 3; k++ ) vrMuzzleLocal[k] = DotProduct( d, hAxis[k] );
 				vrMuzzleValid = VectorLength( d ) < 64.0f;
@@ -1334,25 +1425,76 @@ static void CL_VRApplyView( const legacyRefdef_t *in, refdef_t *rd ) {
 		// across its own side midplane and pulled 3% inward: behind existing walls it is hidden,
 		// where a wall is missing the mirrored opposite wall closes it.
 		if ( !holdModel && e->reType == RT_MODEL && Cvar_VariableIntegerValue( "vr_urtMirrorBody" ) &&
-				e->hModel > 0 && e->hModel < MAX_VR_MODEL_NAMES && strstr( vrModelNames[e->hModel], "_view_main" ) ) {
-			refEntity_t m = *e;
-			vec3_t mins, maxs;
-			int k, side = 0;
-			float c, kk = 0.97f;
-			re.ModelBounds( e->hModel, mins, maxs );
-			for ( k = 1; k < 3; k++ ) {
-				if ( maxs[k] - mins[k] < maxs[side] - mins[side] ) side = k;	// thinnest axis = side
-			}
-			c = 0.5f * ( mins[side] + maxs[side] );
-			// model point v -> mirrored v[side]' = c - kk * ( v[side] - c )
-			VectorMA( e->origin, ( 1.0f + kk ) * c, e->axis[side], m.origin );
-			VectorMA( e->oldorigin, ( 1.0f + kk ) * c, e->axis[side], m.oldorigin );
-			VectorScale( e->axis[side], -kk, m.axis[side] );
-			m.nonNormalizedAxes = qtrue;
-			re.AddRefEntityToScene( &m );
+				e->hModel > 0 && e->hModel < MAX_VR_MODEL_NAMES && strstr( vrModelNames[e->hModel], "_view_main" ) &&
+				numMirror < 4 ) {
+			mirrorIdx[numMirror++] = i;	// added after the loop, when the muzzle is known
 		}
 	}
+	// Mirror plane through the barrel (tag_flash), not the middle of the model's bounding box:
+	// guns with parts on one side (the Negev's ammo box, side rails) have their box centre off
+	// the barrel, and the mirrored copy showed a second barrel beside the real one.
+	for ( j = 0; j < numMirror; j++ ) {
+		refEntity_t *e = &vrFpEnts[mirrorIdx[j]];
+		refEntity_t m = *e;
+		vec3_t mins, maxs, d;
+		int k, side = 0;
+		float c, kk = 0.97f, l2;
+		re.ModelBounds( e->hModel, mins, maxs );
+		for ( k = 1; k < 3; k++ ) {
+			if ( maxs[k] - mins[k] < maxs[side] - mins[side] ) side = k;	// thinnest axis = side
+		}
+		c = 0.5f * ( mins[side] + maxs[side] );
+		l2 = DotProduct( e->axis[side], e->axis[side] );
+		if ( muzzleThisFrame && l2 > 1e-8f ) {
+			float cb;
+			VectorSubtract( muzzleWorld, e->origin, d );
+			cb = DotProduct( d, e->axis[side] ) / l2;	// barrel's side coordinate in the model
+			if ( cb > mins[side] && cb < maxs[side] ) {
+				static qhandle_t loggedMirror;
+				if ( e->hModel != loggedMirror ) {
+					loggedMirror = e->hModel;
+					Com_Printf( "VR mirror: %s side axis %d box mid %.2f barrel %.2f\n", vrModelNames[e->hModel], side, c, cb );
+				}
+				c = cb;
+			}
+		}
+		// model point v -> mirrored v[side]' = c - kk * ( v[side] - c )
+		VectorMA( e->origin, ( 1.0f + kk ) * c, e->axis[side], m.origin );
+		VectorMA( e->oldorigin, ( 1.0f + kk ) * c, e->axis[side], m.oldorigin );
+		VectorScale( e->axis[side], -kk, m.axis[side] );
+		m.nonNormalizedAxes = qtrue;
+		re.AddRefEntityToScene( &m );
+	}
 	if ( cl_vrRigLogNow ) CL_VRLogRig( "out", vrFpEnts, vrNumFpEnts, gunAxis );
+	{	// TEMP: which playerState fields mark an empty clip / UrT's reload (vr_urtAmmoLog)
+		static playerState_t lastPs;
+		static int lastHoldFrame = -1;
+		const playerState_t *ps = &cl.snap.ps;
+		int hf = -1, k, changed = 0;
+		for ( k = 0; k < vrNumFpEnts; k++ ) {
+			if ( vrFpEnts[k].reType == RT_MODEL && CL_VRIsHoldModel( vrFpEnts[k].hModel ) ) { hf = vrFpEnts[k].frame; break; }
+		}
+		if ( Cvar_VariableIntegerValue( "vr_urtAmmoLog" ) ) {
+			if ( ps->weapon != lastPs.weapon || ps->weaponstate != lastPs.weaponstate ||
+					memcmp( ps->ammo, lastPs.ammo, sizeof( ps->ammo ) ) || memcmp( ps->stats, lastPs.stats, sizeof( ps->stats ) ) ||
+					ps->generic1 != lastPs.generic1 || memcmp( ps->persistant, lastPs.persistant, sizeof( ps->persistant ) ) ) changed = 1;
+			if ( ( hf >= 0 ) != ( lastHoldFrame >= 0 ) || ( hf != lastHoldFrame && ( hf % 10 ) == 0 ) ) changed = 1;
+			if ( changed ) {
+				char buf[600];
+				int n = 0;
+				n += Com_sprintf( buf + n, sizeof( buf ) - n, "VR ammo t=%d w=%d ws=%d wt=%d g1=%d hf=%d magOut=%d btn=%d ammo:",
+					cls.realtime, ps->weapon, ps->weaponstate, ps->weaponTime, ps->generic1, hf, vr_urtMagOut,
+					cl.cmds[cl.cmdNumber & CMD_MASK].buttons );
+				for ( k = 0; k < MAX_WEAPONS && n < 560; k++ ) if ( ps->ammo[k] ) n += Com_sprintf( buf + n, sizeof( buf ) - n, " %d=%d", k, ps->ammo[k] );
+				n += Com_sprintf( buf + n, sizeof( buf ) - n, " st:" );
+				for ( k = 0; k < MAX_STATS && n < 590; k++ ) n += Com_sprintf( buf + n, sizeof( buf ) - n, " %d", ps->stats[k] );
+				Com_Printf( "%s\n", buf );
+			}
+			lastPs = *ps;
+			lastHoldFrame = hf;
+		}
+	}
+	CL_VRMagazines( hand, gunAxis, offOrg, oAxis );
 	vrNumFpEnts = 0;
 
 	// 3D crosshair where the hand aims, pulled slightly back toward the hand so it is not
@@ -1464,6 +1606,15 @@ static void CL_VRAddHudSprite( const refdef_t *rd ) {
 		prevPitch = vr.hmdorientation[PITCH];
 	}
 	AngleVectors( angles, forward, right, up );
+	if ( !cl_vrScopeView && Cvar_VariableIntegerValue( "vr_urtHudLock" ) ) {
+		// head-locked: exactly in front of this frame's head pose (the eye view axes), no
+		// smoothing. The 5%-per-frame follow above made the HUD trail behind fast head turns.
+		VectorCopy( rd->viewaxis[0], forward );
+		VectorCopy( rd->viewaxis[2], up );
+		yawX = cos( DEG2RAD( vr.hmdorientation[YAW] ) );
+		yawY = sin( DEG2RAD( vr.hmdorientation[YAW] ) );
+		prevPitch = vr.hmdorientation[PITCH];
+	}
 	VectorMA( rd->vieworg, dist, forward, endpos );
 	if ( !cl_vrScopeView ) {	// scoped: the reticle centre must stay on the view centre
 		VectorMA( endpos, Cvar_VariableValue( "vr_hudYOffset" ) / 20, up, endpos );

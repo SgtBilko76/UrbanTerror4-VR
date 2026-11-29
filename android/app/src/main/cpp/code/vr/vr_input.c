@@ -323,6 +323,52 @@ static qboolean IN_GetInputAction(const char* inputName, char* action)
     return qfalse;
 }
 
+// Urban Terror belt reload: the off hand takes a magazine at the belt (grip pressed with the
+// hand low beside the body) and reloads when it reaches the gun.
+int urtMagHeld = 0;   // a new magazine is in the off hand (cl_cgame draws it there)
+int vr_urtMagOut = 0;   // magazine ejected (right grip); cl_cgame hides the gun's clip model
+static int urtReloadRelease = 0;
+
+static qboolean IN_UrtBeltZone(void)
+{
+    vec3_t d;
+    float horiz, drop = Cvar_VariableValue("vr_urtBeltDrop");
+    if (!Cvar_VariableIntegerValue("vr_urtBeltReload")) return qfalse;
+    if (drop <= 0.05f) drop = 0.35f;
+    horiz = sqrtf(vr.offhandoffset[0] * vr.offhandoffset[0] + vr.offhandoffset[2] * vr.offhandoffset[2]);
+    VectorSubtract(vr.offhandposition, vr.weaponposition, d);
+    // low (hip height), close to the body, and not at the gun (that is the front grip)
+    return vr.offhandoffset[1] < -drop && horiz < 0.45f && VectorLength(d) > 0.25f;
+}
+
+static void IN_UrtBeltReloadFrame(void)
+{
+    int now = Sys_Milliseconds();
+    if (urtReloadRelease && now >= urtReloadRelease) {
+        Cbuf_AddText("-button5\n");
+        urtReloadRelease = 0;
+    }
+    if (!Cvar_VariableIntegerValue("vr_urtBeltReload")) {
+        urtMagHeld = qfalse;
+        vr_urtMagOut = 0;
+        return;
+    }
+    if (urtMagHeld) {
+        vec3_t d;
+        float reach = Cvar_VariableValue("vr_urtBeltReach");
+        if (reach <= 0.05f) reach = 0.25f;
+        VectorSubtract(vr.offhandposition, vr.weaponposition, d);
+        if (VectorLength(d) < reach && vr_urtMagOut) {
+            vr_urtMagOut = 0;
+            Com_Printf("VR belt: magazine in, reload\n");
+            urtMagHeld = qfalse;
+            Cbuf_AddText("+button5\n");
+            urtReloadRelease = now + 150;
+            VR_Vibrate(120, 3, 0.9f);
+        }
+    }
+}
+
 // Returns true in case active input should be auto-repeated (now only applicable for smooth-turn)
 static qboolean IN_SendInputAction(const char* action, qboolean inputActive, float axisValue, qboolean thumbstickAxis)
 {
@@ -340,7 +386,15 @@ static qboolean IN_SendInputAction(const char* action, qboolean inputActive, flo
         else if (strcmp(action, "+weapon_stabilise") == 0)
         {
             //stabilised weapon only triggered when controllers close enough (40cm) to each other
-            if (inputActive)
+            if (inputActive && IN_UrtBeltZone())
+            {
+                // left hand at the belt: take a magazine (reload when it reaches the gun)
+                urtMagHeld = qtrue;
+                Com_Printf("VR belt: magazine taken (magOut %d)\n", vr_urtMagOut);
+                vr.weapon_stabilised = qfalse;
+                VR_Vibrate(60, vr_righthanded->integer ? 1 : 2, 0.6f);
+            }
+            else if (inputActive)
             {
                 vec3_t l;
                 VectorSubtract(vr.weaponposition, vr.offhandposition, l);
@@ -349,6 +403,7 @@ static qboolean IN_SendInputAction(const char* action, qboolean inputActive, flo
             else
             {
                 vr.weapon_stabilised =  qfalse;
+                urtMagHeld = qfalse;    // let go of the magazine before it reached the gun
             }
         }
         else if (strcmp(action, "+weapon_select") == 0)
@@ -362,6 +417,17 @@ static qboolean IN_SendInputAction(const char* action, qboolean inputActive, flo
                 vr.weapon_select_using_thumbstick = qfalse;
                 vr.weapon_select_autoclose = qfalse;
                 Cbuf_AddText("weapon_select");
+            }
+        }
+        else if (action[0] == '+' && strcmp(action, "+button5") == 0 &&
+                 Cvar_VariableIntegerValue("vr_urtBeltReload"))
+        {
+            // belt reload on: the reload button ejects the magazine; a new one from the belt
+            // reloads when it reaches the gun
+            Com_Printf("VR belt: reload button %s (magOut %d)\n", inputActive ? "down" : "up", vr_urtMagOut);
+            if (inputActive && !vr_urtMagOut) {
+                vr_urtMagOut = 1;
+                VR_Vibrate(80, vr_righthanded->integer ? 2 : 1, 0.7f);
             }
         }
         else if (action[0] == '+')
@@ -1443,6 +1509,7 @@ void IN_VRInputFrame( void )
     if (GetActionStateFloat(gripRightAction).currentState > 0.5f) rButtons |= ovrButton_GripTrigger;
     if (GetActionStateBoolean(thumbstickRightClickAction).currentState) rButtons |= ovrButton_RThumb;
     IN_VRButtons(qtrue, rButtons);
+    IN_UrtBeltReloadFrame();
 
     //index finger click
     XrActionStateBoolean indexState;

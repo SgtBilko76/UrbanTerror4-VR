@@ -220,6 +220,11 @@ void VR_InitCvars( void )
 	Cvar_Get ("vr_urtHandForward", "0", CVAR_ARCHIVE); // palm -> controller offset (weapon model units)
 	Cvar_Get ("vr_urtHandLeft", "0", CVAR_ARCHIVE);
 	Cvar_Get ("vr_urtHandUp", "0", CVAR_ARCHIVE);
+	Cvar_Get ("vr_urtAmmoLog", "0", 0); // diagnostics: ammo / weapon state changes in the log
+	Cvar_Get ("vr_urtHudLock", "1", CVAR_ARCHIVE); // HUD fixed in front of the head (0 = lazy follow)
+	Cvar_Get ("vr_urtBeltReload", "1", CVAR_ARCHIVE); // reload by taking a magazine from the belt with the left hand (right grip reload off)
+	Cvar_Get ("vr_urtBeltDrop", "0.35", CVAR_ARCHIVE); // belt: hand at least this far (m) below the eyes
+	Cvar_Get ("vr_urtBeltReach", "0.25", CVAR_ARCHIVE); // magazine reloads when the hand is this close (m) to the right controller
 	Cvar_Get ("vr_urtHudScale", "1.3", CVAR_ARCHIVE); // HUD size: bigger = HUD elements further out
 	Cvar_Get ("vr_urtCrosshairSize", "2.5", CVAR_ARCHIVE); // crosshair size in degrees
 	Cvar_Get ("vr_urtArms", "1", CVAR_ARCHIVE); // UrT arms: right hand with the gun, left arm on the left controller

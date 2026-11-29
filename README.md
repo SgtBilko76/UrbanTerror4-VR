@@ -19,7 +19,9 @@ official server (1.4 GB, size and MD5 checked) and installs it to `/sdcard/UrTQu
 - Every weapon sits in your hand at its real size and proportions, its barrel lined up with the
   crosshair.
 - Scope zoom that follows your hand, with the game's own scope reticle.
-- HUD as a panel that follows your view; menus on a curved screen with a laser pointer.
+- Realistic reloading: eject the magazine with the right grip, take a new one from your left belt
+  with the left hand and bring it to the gun. You see the magazines drop and in your hand.
+- HUD as a panel fixed in front of your eyes; menus on a curved screen with a laser pointer.
 - Virtual keyboard for text fields (player name, passwords), opened by clicking the field.
 - Online play: the server browser uses Urban Terror's master servers (servers that require an
   Urban Terror account login are not supported yet).
@@ -32,7 +34,7 @@ official server (1.4 GB, size and MD5 checked) and installs it to `/sdcard/UrTQu
 | Button | Action |
 |---|---|
 | Right trigger | Fire |
-| Right grip | Reload |
+| Right grip | Eject the magazine |
 | Right stick up / down | Next / previous weapon |
 | Right stick left / right | Snap turn |
 | Right stick click | Scope zoom (each press one step, then back to no zoom) |
@@ -42,6 +44,7 @@ official server (1.4 GB, size and MD5 checked) and installs it to `/sdcard/UrTQu
 | Left trigger | Use: doors, defuse, pick up |
 | Left stick | Move; click and hold = sprint |
 | Left grip (hand near the gun) | Grab the front grip: two-handed aiming |
+| Left grip (hand at the left hip) | Take a new magazine; bring it to the gun to reload |
 | Menus | Point with the right controller, trigger = click |
 
 ## Install
