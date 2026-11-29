@@ -210,6 +210,10 @@ void VR_InitCvars( void )
 	Cvar_Get ("vr_urtScopeReticleDist", "50", CVAR_ARCHIVE); // scoped: reticle panel this many times further out
 	Cvar_Get ("vr_urtLayout", "0", CVAR_ARCHIVE); // button layout version (migrations)
 	Cvar_Get ("vr_urtUnsquash", "1", CVAR_ARCHIVE); // undo UrT's depth squash of the view weapon
+	Cvar_Get ("vr_urtUnsquashPerPart", "1", CVAR_ARCHIVE); // undo the squash per weapon part (UrT leaves some parts unsquashed)
+	Cvar_Get ("vr_urtRigLog", "0", 0); // diagnostics: weapon part poses in the log (~3/s)
+	Cvar_Get ("vr_urtOrthoEye", "1", CVAR_ARCHIVE); // view weapon re-placed in an orthonormal eye frame (game eye axes can be skewed)
+	Cvar_Get ("vr_urtRigidRebuild", "1", CVAR_ARCHIVE); // weapon parts rebuilt rigidly on the unsquashed arms frame
 	Cvar_Get ("vr_urtMirrorBody", "1", CVAR_ARCHIVE); // mirrored copy of the gun body fills missing sides
 	Cvar_Get ("vr_urtAlignBarrel", "1", CVAR_ARCHIVE); // turn the gun so its barrel (tag_flash) follows the aim
 	Cvar_Get ("vr_urtGripFromHand", "1", CVAR_ARCHIVE); // each weapon's right palm sits on the controller

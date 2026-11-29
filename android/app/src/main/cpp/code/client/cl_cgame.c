@@ -869,6 +869,61 @@ static void CL_VRMeasureBarrel( const refEntity_t *hold, vec3_t gAxis[3] ) {
 	}
 }
 
+// Diagnostics (vr_urtRigLog): each weapon part's pose in the hold model's own (possibly
+// squashed) frame. For a rigid gun these numbers stay constant however the hand or view moves.
+static qboolean CL_VRInvert3( vec3_t a[3], float inv[3][3] ) {
+	// a[k] = world image of model axis k (columns of A); inv = A^-1
+	float m[3][3], det;
+	int r, c;
+	for ( r = 0; r < 3; r++ ) for ( c = 0; c < 3; c++ ) m[r][c] = a[c][r];
+	det = m[0][0] * ( m[1][1] * m[2][2] - m[1][2] * m[2][1] )
+		- m[0][1] * ( m[1][0] * m[2][2] - m[1][2] * m[2][0] )
+		+ m[0][2] * ( m[1][0] * m[2][1] - m[1][1] * m[2][0] );
+	if ( fabs( det ) < 1e-9f ) return qfalse;
+	inv[0][0] = ( m[1][1] * m[2][2] - m[1][2] * m[2][1] ) / det;
+	inv[0][1] = ( m[0][2] * m[2][1] - m[0][1] * m[2][2] ) / det;
+	inv[0][2] = ( m[0][1] * m[1][2] - m[0][2] * m[1][1] ) / det;
+	inv[1][0] = ( m[1][2] * m[2][0] - m[1][0] * m[2][2] ) / det;
+	inv[1][1] = ( m[0][0] * m[2][2] - m[0][2] * m[2][0] ) / det;
+	inv[1][2] = ( m[0][2] * m[1][0] - m[0][0] * m[1][2] ) / det;
+	inv[2][0] = ( m[1][0] * m[2][1] - m[1][1] * m[2][0] ) / det;
+	inv[2][1] = ( m[0][1] * m[2][0] - m[0][0] * m[2][1] ) / det;
+	inv[2][2] = ( m[0][0] * m[1][1] - m[0][1] * m[1][0] ) / det;
+	return qtrue;
+}
+
+static void CL_VRLogRig( const char *stage, refEntity_t *ents, int num, vec3_t eye[3] ) {
+	const refEntity_t *hold = NULL;
+	float inv[3][3];
+	int i, k;
+	for ( i = 0; i < num; i++ ) {
+		if ( ents[i].reType == RT_MODEL && CL_VRIsHoldModel( ents[i].hModel ) ) { hold = &ents[i]; break; }
+	}
+	if ( !hold || !CL_VRInvert3( (vec3_t *)hold->axis, inv ) ) return;
+	Com_Printf( "VR rig %s t=%d holdAxisLen %.3f %.3f %.3f fwd.eyeF %.3f frame %d/%d\n", stage, cls.realtime,
+		VectorLength( hold->axis[0] ), VectorLength( hold->axis[1] ), VectorLength( hold->axis[2] ),
+		DotProduct( hold->axis[0], eye[0] ) / VectorLength( hold->axis[0] ), hold->frame, hold->oldframe );
+	for ( i = 0; i < num; i++ ) {
+		const refEntity_t *e = &ents[i];
+		const char *n;
+		vec3_t d, c, ax[3];
+		if ( e == hold || e->reType != RT_MODEL || e->hModel <= 0 || e->hModel >= MAX_VR_MODEL_NAMES ) continue;
+		n = vrModelNames[e->hModel];
+		if ( !strstr( n, "_view_main" ) && !strstr( n, "_view_clip" ) ) continue;
+		VectorSubtract( e->origin, hold->origin, d );
+		for ( k = 0; k < 3; k++ ) c[k] = inv[k][0] * d[0] + inv[k][1] * d[1] + inv[k][2] * d[2];
+		for ( k = 0; k < 3; k++ ) {
+			int r;
+			for ( r = 0; r < 3; r++ ) ax[k][r] = inv[r][0] * e->axis[k][0] + inv[r][1] * e->axis[k][1] + inv[r][2] * e->axis[k][2];
+		}
+		Com_Printf( "VR rig %s %s o(%.2f %.2f %.2f) x(%.2f %.2f %.2f) y(%.2f %.2f %.2f) z(%.2f %.2f %.2f)\n", stage,
+			strstr( n, "_view_main" ) ? "main" : "clip", c[0], c[1], c[2],
+			ax[0][0], ax[0][1], ax[0][2], ax[1][0], ax[1][1], ax[1][2], ax[2][0], ax[2][1], ax[2][2] );
+	}
+}
+
+static qboolean cl_vrRigLogNow;
+
 static void CL_VRApplyView( const legacyRefdef_t *in, refdef_t *rd ) {
 	vec3_t head, aim, hand, off, fwd, end, dir, grip, gAxis[3], hAxis[3], zero = { 0, 0, 0 };
 	vec3_t aimEye, offOrg, offAng, oAxis[3], gunAxis[3];
@@ -979,6 +1034,59 @@ static void CL_VRApplyView( const legacyRefdef_t *in, refdef_t *rd ) {
 	for ( i = 0; i < 3; i++ ) {
 		VectorCopy( in->viewaxis[i], gAxis[i] );
 	}
+	{	// rig diagnostics, ~3 per second (vr_urtRigLog)
+		static int lastRigLog;
+		cl_vrRigLogNow = Cvar_VariableIntegerValue( "vr_urtRigLog" ) && cls.realtime - lastRigLog > 330;
+		if ( cl_vrRigLogNow ) {
+			lastRigLog = cls.realtime;
+			Com_Printf( "VR rig view yaw %.1f hmdYaw %.1f handYaw %.1f handPitch %.1f eyeAxes len %.3f %.3f %.3f dot01 %.3f dot02 %.3f dot12 %.3f\n",
+				headYaw, vr.hmdorientation[YAW], aim[YAW], aim[PITCH],
+				VectorLength( gAxis[0] ), VectorLength( gAxis[1] ), VectorLength( gAxis[2] ),
+				DotProduct( gAxis[0], gAxis[1] ), DotProduct( gAxis[0], gAxis[2] ), DotProduct( gAxis[1], gAxis[2] ) );
+			CL_VRLogRig( "raw", vrFpEnts, vrNumFpEnts, gAxis );
+		}
+	}
+	// The game's eye axes are not always orthonormal (forward and up drift apart while turning
+	// and pitching), and UrT builds the view weapon from them. Everything below treats gAxis as
+	// a rotation (dot products), so a skewed frame sheared the gun and the magazine slid out of
+	// the receiver. Re-express every held entity in the game's own eye-local coordinates
+	// (inverse of the skewed frame) and place it in an orthonormal eye frame instead.
+	if ( Cvar_VariableIntegerValue( "vr_urtOrthoEye" ) ) {
+		float inv[3][3];
+		vec3_t ortho[3];
+		VectorCopy( gAxis[0], ortho[0] );
+		VectorNormalize( ortho[0] );
+		VectorMA( gAxis[2], -DotProduct( gAxis[2], ortho[0] ), ortho[0], ortho[2] );
+		VectorNormalize( ortho[2] );
+		CrossProduct( ortho[2], ortho[0], ortho[1] );	// left = up x forward
+		if ( CL_VRInvert3( gAxis, inv ) ) {
+			int k, j;
+			for ( i = 0; i < vrNumFpEnts; i++ ) {
+				refEntity_t *e = &vrFpEnts[i];
+				float *pts[3];
+				pts[0] = e->origin; pts[1] = e->oldorigin; pts[2] = e->lightingOrigin;
+				for ( j = 0; j < 6; j++ ) {
+					vec3_t v, c;
+					if ( j < 3 ) {
+						if ( e->reType != RT_MODEL ) continue;	// sprites etc.: axes unused
+						VectorCopy( e->axis[j], v );
+					} else {
+						VectorSubtract( pts[j - 3], in->vieworg, v );
+					}
+					for ( k = 0; k < 3; k++ ) c[k] = inv[k][0] * v[0] + inv[k][1] * v[1] + inv[k][2] * v[2];
+					VectorScale( ortho[0], c[0], v );
+					VectorMA( v, c[1], ortho[1], v );
+					VectorMA( v, c[2], ortho[2], v );
+					if ( j < 3 ) {
+						VectorCopy( v, e->axis[j] );
+					} else {
+						VectorAdd( in->vieworg, v, pts[j - 3] );
+					}
+				}
+			}
+			for ( i = 0; i < 3; i++ ) VectorCopy( ortho[i], gAxis[i] );
+		}
+	}
 	gunScale = Cvar_VariableValue( "vr_urtGunScale" );
 	if ( gunScale <= 0.05f ) gunScale = 1.0f;
 	// pistols are sized separately: at the rifles' scale they came out far too big
@@ -998,7 +1106,58 @@ static void CL_VRApplyView( const legacyRefdef_t *in, refdef_t *rd ) {
 	// which is invisible on a flat screen but makes the gun short and flat once it turns with the
 	// controller. Undo it: stretch axes and part offsets along the view forward (gAxis[0]) by 1/s,
 	// about the arms model's origin (the base the parts are placed from).
-	if ( Cvar_VariableIntegerValue( "vr_urtUnsquash" ) && vrNumFpEnts > 0 ) {
+	if ( Cvar_VariableIntegerValue( "vr_urtUnsquash" ) && vrNumFpEnts > 0 && Cvar_VariableIntegerValue( "vr_urtRigidRebuild" ) ) {
+		// Rigid rebuild. The game hands over the parts rigidly placed in the arms model's own
+		// (squashed) frame: each part's pose in that frame is constant (the tag pose from the MD3).
+		// The old pass derived one squash factor from the smallest axis length of all entities and
+		// stretched along view forward; at diagonal world yaws (45/135 deg) that factor came out
+		// ~6% off, the gun stretched and the magazine slid out of the receiver. Instead: take each
+		// part's pose in the arms frame, unsquash the arms frame itself (normalise its axes), and
+		// put every part back on it with the same local pose.
+		refEntity_t *hold = NULL;
+		float inv[3][3];
+		for ( i = 0; i < vrNumFpEnts; i++ ) {
+			if ( vrFpEnts[i].reType == RT_MODEL && CL_VRIsHoldModel( vrFpEnts[i].hModel ) ) { hold = &vrFpEnts[i]; break; }
+		}
+		if ( hold && CL_VRInvert3( hold->axis, inv ) ) {
+			vec3_t hn[3], bd;
+			float sq = VectorLength( hold->axis[0] ), l;
+			int k, j, r;
+			for ( k = 0; k < 3; k++ ) {
+				l = VectorLength( hold->axis[k] );
+				if ( l < sq ) sq = l;
+				VectorScale( hold->axis[k], l > 1e-6f ? 1.0f / l : 1.0f, hn[k] );
+			}
+			for ( i = 0; i < vrNumFpEnts; i++ ) {
+				refEntity_t *e = &vrFpEnts[i];
+				float *pts[3];
+				if ( e == hold ) continue;
+				pts[0] = e->origin; pts[1] = e->oldorigin; pts[2] = e->lightingOrigin;
+				for ( j = 0; j < 6; j++ ) {
+					vec3_t v, c;
+					if ( j < 3 ) {
+						if ( e->reType != RT_MODEL ) continue;
+						VectorCopy( e->axis[j], v );
+					} else {
+						VectorSubtract( pts[j - 3], hold->origin, v );
+					}
+					for ( r = 0; r < 3; r++ ) c[r] = inv[r][0] * v[0] + inv[r][1] * v[1] + inv[r][2] * v[2];
+					VectorScale( hn[0], c[0], v );
+					VectorMA( v, c[1], hn[1], v );
+					VectorMA( v, c[2], hn[2], v );
+					if ( j < 3 ) VectorCopy( v, e->axis[j] );
+					else VectorAdd( hold->origin, v, pts[j - 3] );
+				}
+			}
+			for ( k = 0; k < 3; k++ ) VectorCopy( hn[k], hold->axis[k] );
+			VectorSubtract( hold->origin, in->vieworg, bd );
+			if ( sq < 0.98f && sq > 0.2f ) {
+				unsquashS = sq;
+				unsquashBaseF = DotProduct( bd, gAxis[0] );
+			}
+			if ( cl_vrRigLogNow ) Com_Printf( "VR rig rebuild holdSquash %.3f\n", sq );
+		}
+	} else if ( Cvar_VariableIntegerValue( "vr_urtUnsquash" ) && vrNumFpEnts > 0 ) {
 		float s = 1.0f;
 		vec3_t base;
 		int k;
@@ -1015,15 +1174,45 @@ static void CL_VRApplyView( const legacyRefdef_t *in, refdef_t *rd ) {
 		if ( s < 0.98f ) {
 			float st = 1.0f / s - 1.0f;
 			vec3_t bd;
+			static qhandle_t loggedHold;
+			qboolean logParts = qfalse;
 			VectorSubtract( base, in->vieworg, bd );
 			unsquashS = s;
 			unsquashBaseF = DotProduct( bd, gAxis[0] );
 			for ( i = 0; i < vrNumFpEnts; i++ ) {
+				if ( vrFpEnts[i].reType == RT_MODEL && CL_VRIsHoldModel( vrFpEnts[i].hModel ) ) {
+					if ( vrFpEnts[i].hModel != loggedHold ) {
+						loggedHold = vrFpEnts[i].hModel;
+						logParts = qtrue;
+					}
+					break;
+				}
+			}
+			for ( i = 0; i < vrNumFpEnts; i++ ) {
 				refEntity_t *e = &vrFpEnts[i];
 				vec3_t d;
+				float ff = 0.0f, uu = 0.0f, se, ste;
 				if ( e->reType != RT_MODEL ) continue;
+				// Each part's own squash along the view forward f. Its axes are A = c * R * Sq
+				// (R a rotation), so A^T A = c^2 Sq^2: f.(A^T A).f = (c s)^2, u.(A^T A).u = c^2 for
+				// u perpendicular to f. UrT doesn't squash every part (the magazine and some small
+				// parts come unsquashed); stretching those by the gun's 1/s turned them about their
+				// tag, so the magazine swung out of the gun as the hand moved.
 				for ( k = 0; k < 3; k++ ) {
-					VectorMA( e->axis[k], st * DotProduct( e->axis[k], gAxis[0] ), gAxis[0], e->axis[k] );
+					float a = DotProduct( e->axis[k], gAxis[0] ), b = DotProduct( e->axis[k], gAxis[1] );
+					ff += a * a;
+					uu += b * b;
+				}
+				se = ( uu > 1e-6f ) ? sqrtf( ff / uu ) : 1.0f;
+				if ( se > 0.98f || se < 0.2f ) se = 1.0f;
+				ste = 1.0f / se - 1.0f;
+				if ( logParts ) {
+					Com_Printf( "VR unsquash: %s s=%.3f (gun %.3f)\n",
+						( e->hModel > 0 && e->hModel < MAX_VR_MODEL_NAMES ) ? vrModelNames[e->hModel] : "?", se, s );
+				}
+				if ( !Cvar_VariableIntegerValue( "vr_urtUnsquashPerPart" ) ) ste = st;
+				for ( k = 0; k < 3; k++ ) {
+					VectorMA( e->axis[k], ste * DotProduct( e->axis[k], gAxis[0] ), gAxis[0], e->axis[k] );
 				}
 				VectorSubtract( e->origin, base, d );
 				VectorMA( e->origin, st * DotProduct( d, gAxis[0] ), gAxis[0], e->origin );
@@ -1163,6 +1352,7 @@ static void CL_VRApplyView( const legacyRefdef_t *in, refdef_t *rd ) {
 			re.AddRefEntityToScene( &m );
 		}
 	}
+	if ( cl_vrRigLogNow ) CL_VRLogRig( "out", vrFpEnts, vrNumFpEnts, gunAxis );
 	vrNumFpEnts = 0;
 
 	// 3D crosshair where the hand aims, pulled slightly back toward the hand so it is not
